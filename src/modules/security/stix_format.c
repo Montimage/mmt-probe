@@ -1,15 +1,17 @@
 /*
  * stix_format.c
  *
- * Build a STIX 2.1 bundle from an mmt-security alert message.
+ * Build a STIX 2.1 bundle from an mmt-security alert: the rule and its
+ * execution trace (array of messages), as given to the mmt-security callback.
+ * Nothing is parsed back from the CSV / JSON report.
  *
  * The extraction rules and the custom extensions used here are documented in
  * docs/data-format.md ("STIX 2.1 alternative output").
  */
-#include "stix_format.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,13 +21,15 @@
 #include <arpa/inet.h>
 #include <uuid/uuid.h>
 
+#include <types_defs.h>   /* MMT-DPI data types: MMT_DATA_IP_ADDR, ... */
+
+#include "stix_format.h"
 #include "../../lib/log.h"
 
 #define UUID_STR_LEN_NULL 37   /* 36 hex/dash chars + NUL */
 #define ADDR_STR_MAX      64   /* fits IPv4, IPv6 and MAC textual forms */
 #define RULE_ID_MAX       32
 #define MAX_ADDRS         16   /* max distinct address SCOs per bundle */
-#define WORD_MAX          32   /* verdict and rule type */
 #define MAX_PRIORITY_RANGES 256 /* max rule ranges in security.stix-priority */
 
 /* STIX 2.1 namespace for deterministic SCO identifiers (spec section 2.9). */
@@ -84,11 +88,13 @@ static void sb_json_escape(sbuf_t *sb, const char *s, size_t len) {
  * Deterministic ids of the bundle and its SDOs (identity, observed-data,
  * x-attack-type). An alert namespace is first derived from the STIX
  * namespace and the alert key
- *     mmt-probe|<probe id>|<seconds>.<6-digit microseconds>|<rule id>|<trace>
+ *     mmt-probe|<probe id>|<seconds>.<6-digit microseconds>|<rule id>|<events>
+ * where <events> is, for each event of the trace in order,
+ *     <event index>:<seconds>.<6-digit microseconds>:<packet counter>;
  * then each id is SHA-1(alert namespace, "<object type>") as for a UUIDv5,
  * with the version field set to 4. The same alert (same probe, time, rule
- * and event trace) always gets the same ids, and the objects of one bundle
- * get distinct ids.
+ * and packets) always gets the same ids, and the objects of one bundle get
+ * distinct ids.
  *
  * Why version 4: STIX 2.1 recommends UUIDv4 for SDOs and bundles (validator
  * warning 103 otherwise), and stix2-validator 3.2.0 rejects any other version
@@ -97,20 +103,32 @@ static void sb_json_escape(sbuf_t *sb, const char *s, size_t len) {
  * Returns 0 if memory for the key cannot be allocated.
  */
 static int alert_namespace(uint32_t probe_id, const struct timeval *ts,
-                           const char *rule_id, const char *trace,
+                           uint32_t rule_id, const mmt_array_t *trace,
                            uuid_t ns_out) {
-	char prefix[96];
-	int n = snprintf(prefix, sizeof(prefix), "mmt-probe|%u|%ld.%06ld|%s|",
-	                 probe_id, (long)ts->tv_sec, (long)ts->tv_usec, rule_id);
-	if (n < 0 || (size_t)n >= sizeof(prefix))
-		return 0;
-	size_t trace_len = strlen(trace);
-	char *key = malloc((size_t)n + trace_len);
+	/* "<index>:<sec>.<usec>:<counter>;" is at most 20+1+20+1+6+1+20+1 bytes */
+	enum { EVENT_KEY_MAX = 72 };
+	size_t events = trace ? trace->elements_count : 0;
+	size_t size = 96 + events * EVENT_KEY_MAX;
+	char *key = malloc(size);
 	if (!key)
 		return 0;
-	memcpy(key, prefix, (size_t)n);
-	memcpy(key + n, trace, trace_len);
-	uuid_generate_sha1(ns_out, STIX_SCO_NAMESPACE, key, (size_t)n + trace_len);
+	int n = snprintf(key, size, "mmt-probe|%" PRIu32 "|%ld.%06ld|%" PRIu32 "|",
+	                 probe_id, (long)ts->tv_sec, (long)ts->tv_usec, rule_id);
+	size_t len = (n > 0) ? (size_t)n : 0;
+	for (size_t i = 0; i < events && len < size; i++) {
+		const message_t *msg = trace->data[i];
+		if (msg == NULL)
+			continue;
+		struct timeval t;
+		mmt_sec_decode_timeval(msg->timestamp, &t);
+		n = snprintf(key + len, size - len, "%zu:%ld.%06ld:%" PRIu64 ";",
+		             i, (long)t.tv_sec, (long)t.tv_usec, msg->counter);
+		if (n > 0)
+			len += (size_t)n;
+	}
+	if (len >= size)
+		len = size - 1;
+	uuid_generate_sha1(ns_out, STIX_SCO_NAMESPACE, key, len);
 	free(key);
 	return 1;
 }
@@ -279,151 +297,16 @@ error:
 
 /* Priority of an alert: the first group of security.stix-priority that lists
  * the rule, otherwise the default of the rule type. */
-static const char *alert_priority(const char *rule_id, const char *rule_type) {
-	char *end;
-	unsigned long id = strtoul(rule_id, &end, 10);
-	if (*end == '\0' && end != rule_id)
-		for (size_t i = 0; i < priority_ranges_count; i++)
-			if (id >= priority_ranges[i].first && id <= priority_ranges[i].last)
-				return priority_ranges[i].priority;
+static const char *alert_priority(uint32_t rule_id, const char *rule_type) {
+	for (size_t i = 0; i < priority_ranges_count; i++)
+		if (rule_id >= priority_ranges[i].first && rule_id <= priority_ranges[i].last)
+			return priority_ranges[i].priority;
 
 	if (strcmp(rule_type, "attack") == 0)
 		return "high";
 	if (strcmp(rule_type, "test") == 0)
 		return "low";
 	return "medium";   /* evasion, security, and any other type */
-}
-
-/* ---------------------------------------------------------------------------
- * Alert body parsing
- * ------------------------------------------------------------------------- */
-
-/*
- * Locate the start byte offset of CSV columns 0..max_col, treating commas
- * inside double-quoted strings as part of a field. Stops walking once
- * max_col+1 starts have been recorded, so commas inside the last column
- * (for us: the trace JSON) are not interpreted as field separators.
- *
- * Returns the number of column starts written.
- */
-static int csv_locate_columns(const char *s, size_t len, int max_col,
-                              size_t *col_starts) {
-	col_starts[0] = 0;
-	int found = 1;
-	int in_quote = 0;
-	for (size_t i = 0; i < len && found <= max_col; i++) {
-		char c = s[i];
-		if (c == '"')
-			in_quote = !in_quote;
-		else if (c == ',' && !in_quote)
-			col_starts[found++] = i + 1;
-	}
-	return found;
-}
-
-/*
- * Copy CSV column [@start, @end) into @out, without its surrounding double
- * quotes if any. A value that does not fit is truncated to @out_size - 1
- * bytes (at a UTF-8 character boundary) and 0 is returned; 1 otherwise.
- */
-static int copy_word_column(const char *s, size_t start, size_t end,
-                            char *out, size_t out_size) {
-	if (end > start + 1 && s[start] == '"' && s[end - 1] == '"') {
-		start++;
-		end--;
-	}
-	size_t n = end - start;
-	int fits = n < out_size;
-	if (!fits) {
-		n = out_size - 1;
-		/* do not cut a multi-byte UTF-8 character */
-		while (n > 0 && ((unsigned char)s[start + n] & 0xC0) == 0x80)
-			n--;
-	}
-	memcpy(out, s + start, n);
-	out[n] = '\0';
-	return fits;
-}
-
-/*
- * Warn that the @field of an alert of rule @rule_id was truncated to @value.
- * Rate-limited: @counter counts the truncations of that field and only the
- * 1st, 2nd, 4th, 8th, ... are logged, so a rule that always emits a long
- * value cannot flood the log. Thread-safe.
- */
-static void warn_truncated(unsigned long *counter, const char *field,
-                           const char *rule_id, const char *value) {
-	unsigned long n = __sync_add_and_fetch(counter, 1);
-	if ((n & (n - 1)) == 0)
-		log_write(LOG_WARNING, "STIX: %s of rule %s is longer than %d characters, "
-		          "truncated to \"%s\" (%lu truncated %s so far)",
-		          field, rule_id, WORD_MAX - 1, value, n, field);
-}
-
-/*
- * Case-insensitive substring search (portable substitute for strcasestr).
- */
-static const char *istrstr(const char *haystack, const char *needle) {
-	if (!*needle) return haystack;
-	for (; *haystack; haystack++) {
-		const char *h = haystack;
-		const char *n = needle;
-		while (*h && *n &&
-		       ((*h | 0x20) == (*n | 0x20)))
-			h++, n++;
-		if (!*n) return haystack;
-	}
-	return NULL;
-}
-
-/*
- * Copy the value of a `"<key>","<value>"` token where @match points just
- * before the `","` boundary (i.e., at the closing quote of the key).
- * Returns 1 on success, 0 if the token isn't shaped as expected.
- */
-static int copy_value_after_key(const char *match_end_of_key,
-                                char *out, size_t out_size) {
-	if (match_end_of_key[0] != '"' ||
-	    match_end_of_key[1] != ',' ||
-	    match_end_of_key[2] != '"')
-		return 0;
-	const char *val_start = match_end_of_key + 3;
-	const char *val_end = strchr(val_start, '"');
-	if (!val_end)
-		return 0;
-	size_t n = (size_t)(val_end - val_start);
-	if (n >= out_size)
-		n = out_size - 1;
-	memcpy(out, val_start, n);
-	out[n] = '\0';
-	return 1;
-}
-
-/*
- * Find the source / destination IP inside the trace JSON.
- * Tries the canonical IP-layer key first ("ip.src" / "ip.dst"), then falls
- * back to any key ending in ".src_ip" / ".dst_ip" (case-insensitive) — this
- * catches application-protocol-specific names like "ocpp_data.src_ip" or
- * "cicflow_data.Src_IP". Writes an empty string when nothing is found.
- */
-static void extract_ip(const char *trace, int is_src,
-                       char *out, size_t out_size) {
-	out[0] = '\0';
-
-	const char *primary = is_src ? "[\"ip.src\",\"" : "[\"ip.dst\",\"";
-	const char *m = strstr(trace, primary);
-	if (m && copy_value_after_key(m + 8, out, out_size))  /* `["ip.src` is 8 chars: m+8 is the closing quote of the key */
-		return;
-
-	const char *suffix = is_src ? ".src_ip" : ".dst_ip";
-	size_t suf_len = strlen(suffix);
-	const char *p = trace;
-	while ((p = istrstr(p, suffix)) != NULL) {
-		const char *key_close = p + suf_len;
-		if (copy_value_after_key(key_close, out, out_size))
-			return;
-		p++;
-	}
 }
 
 /* ---------------------------------------------------------------------------
@@ -457,21 +340,24 @@ static void addr_add(addr_list_t *l, const char *type, const char *value) {
  * Add an IP address. The text must parse as IPv4 (-> ipv4-addr) or IPv6
  * (-> ipv6-addr, in canonical form); anything else, including an empty
  * string, is ignored so that no SCO carries an invalid value.
+ * Returns 1 if @value is a valid IP address (whether or not it was added),
+ * 0 otherwise.
  */
-static void addr_add_ip(addr_list_t *l, const char *value, int skip_unspecified) {
+static int addr_add_ip(addr_list_t *l, const char *value, int skip_unspecified) {
 	struct in_addr v4;
 	struct in6_addr v6;
 	char canon[INET6_ADDRSTRLEN];
 	if (inet_pton(AF_INET, value, &v4) == 1) {
-		if (skip_unspecified && v4.s_addr == 0)
-			return;
-		addr_add(l, "ipv4-addr", value);
+		if (!(skip_unspecified && v4.s_addr == 0))
+			addr_add(l, "ipv4-addr", value);
+		return 1;
 	} else if (inet_pton(AF_INET6, value, &v6) == 1 &&
 	           inet_ntop(AF_INET6, &v6, canon, sizeof(canon)) != NULL) {
-		if (skip_unspecified && IN6_IS_ADDR_UNSPECIFIED(&v6))
-			return;
-		addr_add(l, "ipv6-addr", canon);
+		if (!(skip_unspecified && IN6_IS_ADDR_UNSPECIFIED(&v6)))
+			addr_add(l, "ipv6-addr", canon);
+		return 1;
 	}
+	return 0;
 }
 
 /*
@@ -503,123 +389,211 @@ static void addr_add_mac(addr_list_t *l, const char *value) {
 	addr_add(l, "mac-addr", mac);
 }
 
-/* Trace attributes that carry addresses beyond the source / destination IP.
- * They are taken in trace order. */
-static const struct {
-	const char *key;    /* attribute name in the trace */
-	int is_mac;
-} EXTRA_ADDR_KEYS[] = {
-	{ "arp.ar_sip",   0 },
-	{ "arp.ar_tip",   0 },
-	{ "arp.ar_sha",   1 },
-	{ "arp.ar_tha",   1 },
-	{ "ethernet.src", 1 },
-	{ "ethernet.dst", 1 },
-};
+/* ---------------------------------------------------------------------------
+ * Execution trace
+ *
+ * trace->data[i] is the message (message_t) that validated event i of the
+ * rule, or NULL. A message carries the attributes of every loaded rule; the
+ * ones that belong to the alert are those that event i of the rule uses,
+ * i.e. rule->proto_atts_events[i]. This is the selection made by
+ * mmt_convert_execution_trace_to_json_string() for the CSV / JSON reports.
+ * ------------------------------------------------------------------------- */
 
-/*
- * Walk the trace and collect the extra addresses. Each attribute of the
- * mmt-security trace is serialized as ["<key>",<value>]; only string values
- * are considered. Matching is anchored on the exact `["<key>","` token.
- */
-static void collect_extra_addrs(const char *trace, addr_list_t *l) {
-	for (const char *p = strstr(trace, "[\""); p; p = strstr(p + 1, "[\"")) {
-		const char *key = p + 2;
-		for (size_t k = 0; k < sizeof(EXTRA_ADDR_KEYS) / sizeof(EXTRA_ADDR_KEYS[0]); k++) {
-			size_t klen = strlen(EXTRA_ADDR_KEYS[k].key);
-			if (strncmp(key, EXTRA_ADDR_KEYS[k].key, klen) != 0)
+/* The attribute of event @index of @rule that @me carries, or NULL. */
+static const proto_attribute_t *event_attribute(const rule_info_t *rule, size_t index,
+                                                const message_element_t *me) {
+	if (rule->proto_atts_events == NULL || index > rule->events_count)
+		return NULL;
+	const mmt_array_t *atts = &rule->proto_atts_events[index];
+	for (size_t j = 0; j < atts->elements_count; j++) {
+		const proto_attribute_t *pa = atts->data[j];
+		if (pa && pa->proto_id == me->proto_id && pa->att_id == me->att_id)
+			return pa;
+	}
+	return NULL;
+}
+
+/* Called for each attribute of the alert, in trace order. Returns non-zero
+ * to stop the walk. */
+typedef int (*attribute_cb_t)(const proto_attribute_t *pa,
+                              const message_element_t *me, void *arg);
+
+static void for_each_attribute(const rule_info_t *rule, const mmt_array_t *trace,
+                               attribute_cb_t cb, void *arg) {
+	if (trace == NULL)
+		return;
+	for (size_t i = 0; i < trace->elements_count; i++) {
+		const message_t *msg = trace->data[i];
+		if (msg == NULL)
+			continue;
+		for (size_t k = 0; k < msg->elements_count; k++) {
+			const message_element_t *me = &msg->elements[k];
+			if (me->data == NULL)
 				continue;
-			char value[ADDR_STR_MAX];
-			if (!copy_value_after_key(key + klen, value, sizeof(value)))
-				continue;
-			if (EXTRA_ADDR_KEYS[k].is_mac)
-				addr_add_mac(l, value);
-			else
-				addr_add_ip(l, value, 1);
-			break;
+			const proto_attribute_t *pa = event_attribute(rule, i, me);
+			if (pa && cb(pa, me, arg))
+				return;
 		}
 	}
+}
+
+/* Role of an attribute in the alert. */
+enum addr_role {
+	ROLE_OTHER,
+	ROLE_SRC_IP,      /* ip.src, ipv6.src */
+	ROLE_DST_IP,      /* ip.dst, ipv6.dst */
+	ROLE_SRC_IP_APP,  /* <proto>.src_ip of an application protocol, e.g. ocpp_data.src_ip */
+	ROLE_DST_IP_APP,  /* <proto>.dst_ip, e.g. cicflow_data.Dst_IP */
+};
+
+static enum addr_role attribute_role(const proto_attribute_t *pa) {
+	if (pa->proto && pa->att) {
+		int is_ip = strcmp(pa->proto, "ip") == 0 || strcmp(pa->proto, "ipv6") == 0;
+		if (is_ip && strcmp(pa->att, "src") == 0) return ROLE_SRC_IP;
+		if (is_ip && strcmp(pa->att, "dst") == 0) return ROLE_DST_IP;
+	}
+	if (pa->att) {
+		if (strcasecmp(pa->att, "src_ip") == 0) return ROLE_SRC_IP_APP;
+		if (strcasecmp(pa->att, "dst_ip") == 0) return ROLE_DST_IP_APP;
+	}
+	return ROLE_OTHER;
+}
+
+enum addr_kind { ADDR_NONE, ADDR_IP, ADDR_MAC };
+
+/*
+ * Text form of the address carried by @me, from the MMT-DPI type of the
+ * attribute: 4 bytes for an IPv4 address, 16 for IPv6, 6 for a MAC. A string
+ * attribute is taken as an IP address only when its name says so
+ * (`src_ip` / `dst_ip`); it is validated later by addr_add_ip().
+ */
+static enum addr_kind attribute_address(const proto_attribute_t *pa,
+                                        const message_element_t *me,
+                                        char *out, size_t out_size) {
+	const uint8_t *b = me->data;
+	switch (pa->dpi_type) {
+	case MMT_DATA_IP_ADDR:
+		return inet_ntop(AF_INET, b, out, out_size) ? ADDR_IP : ADDR_NONE;
+	case MMT_DATA_IP6_ADDR:
+		return inet_ntop(AF_INET6, b, out, out_size) ? ADDR_IP : ADDR_NONE;
+	case MMT_DATA_MAC_ADDR:
+		snprintf(out, out_size, "%02x:%02x:%02x:%02x:%02x:%02x",
+		         b[0], b[1], b[2], b[3], b[4], b[5]);
+		return ADDR_MAC;
+	default:
+		break;
+	}
+	if (me->data_type == MMT_SEC_MSG_DATA_TYPE_STRING) {
+		enum addr_role r = attribute_role(pa);
+		if (r == ROLE_SRC_IP_APP || r == ROLE_DST_IP_APP) {
+			size_t n = strnlen((const char *)b, out_size - 1);
+			memcpy(out, b, n);
+			out[n] = '\0';
+			return ADDR_IP;
+		}
+	}
+	return ADDR_NONE;
+}
+
+/* Find the first IP address of a given role and add it. */
+typedef struct {
+	addr_list_t   *addrs;
+	enum addr_role role;
+	int            found;
+} find_role_t;
+
+static int add_first_of_role(const proto_attribute_t *pa,
+                             const message_element_t *me, void *arg) {
+	find_role_t *f = arg;
+	char value[ADDR_STR_MAX];
+	if (attribute_role(pa) != f->role ||
+	    attribute_address(pa, me, value, sizeof(value)) != ADDR_IP)
+		return 0;
+	/* a valid address ends the search, even if it is already listed
+	 * (destination equal to the source) */
+	f->found = addr_add_ip(f->addrs, value, 0);
+	return f->found;
+}
+
+/* Add every address of the trace (unspecified IPs, broadcast and all-zero
+ * MACs excluded). */
+static int add_any_address(const proto_attribute_t *pa,
+                           const message_element_t *me, void *arg) {
+	addr_list_t *addrs = arg;
+	char value[ADDR_STR_MAX];
+	switch (attribute_address(pa, me, value, sizeof(value))) {
+	case ADDR_IP:  addr_add_ip(addrs, value, 1); break;
+	case ADDR_MAC: addr_add_mac(addrs, value);   break;
+	default: break;
+	}
+	return addrs->count >= MAX_ADDRS;
+}
+
+/*
+ * Address SCOs of the alert, one per distinct address: the source IP, the
+ * destination IP, then every other address of the trace in trace order
+ * (ARP, Ethernet, IPs of later events, ...).
+ * The source IP is the first ip.src / ipv6.src of the trace or, if there is
+ * none, the first <proto>.src_ip string; likewise for the destination.
+ */
+static void collect_addresses(const rule_info_t *rule, const mmt_array_t *trace,
+                              addr_list_t *addrs) {
+	static const enum addr_role ORDER[2][2] = {
+		{ ROLE_SRC_IP, ROLE_SRC_IP_APP },
+		{ ROLE_DST_IP, ROLE_DST_IP_APP },
+	};
+	for (int d = 0; d < 2; d++)
+		for (int r = 0; r < 2; r++) {
+			find_role_t f = { .addrs = addrs, .role = ORDER[d][r], .found = 0 };
+			for_each_attribute(rule, trace, add_first_of_role, &f);
+			if (f.found)
+				break;
+		}
+	for_each_attribute(rule, trace, add_any_address, addrs);
 }
 
 /* ---------------------------------------------------------------------------
  * Bundle
  * ------------------------------------------------------------------------- */
-int construct_alert_stix_format(const char *message_body,
+static void sb_json_string(sbuf_t *sb, const char *s) {
+	if (s)
+		sb_json_escape(sb, s, strlen(s));
+}
+
+int construct_alert_stix_format(const rule_info_t *rule,
+                                const char *verdict,
+                                const char *description,
+                                const mmt_array_t *trace,
                                 const struct timeval *ts,
                                 uint32_t probe_id,
                                 const char *input_src,
                                 char *out, size_t out_size) {
-	if (!message_body || !out || !ts || out_size == 0)
+	if (!rule || !ts || !out || out_size == 0)
 		return 0;
 
-	size_t body_len = strlen(message_body);
+	char rule_id[RULE_ID_MAX];
+	snprintf(rule_id, sizeof(rule_id), "%" PRIu32, rule->id);
+	const char *rule_type = rule->type_string ? rule->type_string : "";
+	const char *priority  = alert_priority(rule->id, rule_type);
+	if (!verdict)
+		verdict = "";
+	if (!description)
+		description = "";
 
-	/* Locate columns 0..4 (rule_id, verdict, rule_type, description, trace).
-	 * If we don't have at least 4 column starts, the body isn't shaped like
-	 * an mmt-security alert — bail out. */
-	size_t col_starts[5] = {0};
-	int found = csv_locate_columns(message_body, body_len, 4, col_starts);
-	if (found < 4)
-		return 0;
-
-	/* rule_id (column 0) */
-	size_t rule_id_len = col_starts[1] - 1 - col_starts[0];
-	if (rule_id_len == 0 || rule_id_len >= RULE_ID_MAX)
-		return 0;
-	char rule_id_buf[RULE_ID_MAX];
-	memcpy(rule_id_buf, message_body + col_starts[0], rule_id_len);
-	rule_id_buf[rule_id_len] = '\0';
-
-	/* verdict (column 1) and rule type (column 2), e.g. detected / attack.
-	 * A value too long is truncated, not dropped (warning logged). */
-	static unsigned long verdict_truncated = 0, rule_type_truncated = 0;
-	char verdict[WORD_MAX], rule_type[WORD_MAX];
-	if (!copy_word_column(message_body, col_starts[1], col_starts[2] - 1,
-	                      verdict, sizeof(verdict)))
-		warn_truncated(&verdict_truncated, "verdict", rule_id_buf, verdict);
-	if (!copy_word_column(message_body, col_starts[2], col_starts[3] - 1,
-	                      rule_type, sizeof(rule_type)))
-		warn_truncated(&rule_type_truncated, "rule_type", rule_id_buf, rule_type);
-	const char *priority = alert_priority(rule_id_buf, rule_type);
-
-	/* description (column 3) — the content between the surrounding quotes.
-	 * Empty when the probe config disables report-rule-description. */
-	const char *desc_ptr = "";
-	size_t desc_len = 0;
-	if (found >= 5) {
-		const char *d = message_body + col_starts[3];
-		size_t dl = col_starts[4] - 1 - col_starts[3];
-		if (dl >= 2 && d[0] == '"' && d[dl - 1] == '"') {
-			desc_ptr = d + 1;
-			desc_len = dl - 2;
-		}
-	}
-
-	/* trace JSON (column 4) — last column, runs to end of body. NUL-terminated
-	 * by the original message_body NUL. */
-	const char *trace_ptr = (found >= 5) ? message_body + col_starts[4] : "";
-
-	/* Address SCOs: source IP, destination IP, then ARP / Ethernet addresses
-	 * in trace order, one object per distinct address. */
+	/* Address SCOs: source IP, destination IP, then the other addresses in
+	 * trace order, one object per distinct address. */
 	addr_list_t addrs = { .count = 0 };
-	char ip[ADDR_STR_MAX];
-	extract_ip(trace_ptr, 1, ip, sizeof(ip));
-	addr_add_ip(&addrs, ip, 0);
-	extract_ip(trace_ptr, 0, ip, sizeof(ip));
-	addr_add_ip(&addrs, ip, 0);
-	collect_extra_addrs(trace_ptr, &addrs);
+	collect_addresses(rule, trace, &addrs);
 
 	char bundle_uuid[UUID_STR_LEN_NULL];
 	char identity_uuid[UUID_STR_LEN_NULL];
 	char observed_uuid[UUID_STR_LEN_NULL];
 	char attack_uuid[UUID_STR_LEN_NULL];
-	uuid_t alert_ns;
-	if (!alert_namespace(probe_id, ts, rule_id_buf, trace_ptr, alert_ns))
+	uuid_t alert_ns, probe_ns;
+	if (!alert_namespace(probe_id, ts, rule->id, trace, alert_ns) ||
+	    !probe_namespace(probe_id, input_src, probe_ns))
 		return 0;
 	generate_object_uuid(alert_ns, "bundle",        bundle_uuid);
-	uuid_t probe_ns;
-	if (!probe_namespace(probe_id, input_src, probe_ns))
-		return 0;
 	generate_object_uuid(probe_ns, "identity",      identity_uuid);
 	generate_object_uuid(alert_ns, "observed-data", observed_uuid);
 	generate_object_uuid(alert_ns, "x-attack-type", attack_uuid);
@@ -633,75 +607,60 @@ int construct_alert_stix_format(const char *message_body,
 	sbuf_t sb = { .buf = out, .size = out_size, .len = 0, .overflow = 0 };
 
 	sb_printf(&sb,
-		"{\n"
-		"  \"type\": \"bundle\",\n"
-		"  \"id\": \"bundle--%s\",\n"
-		"  \"objects\": [\n", bundle_uuid);
+		"{\"type\":\"bundle\","
+		"\"id\":\"bundle--%s\","
+		"\"objects\":[", bundle_uuid);
 
 	/* identity: the probe that raised the alert */
 	sb_printf(&sb,
-		"    {\n"
-		"      \"type\": \"identity\",\n"
-		"      \"spec_version\": \"2.1\",\n"
-		"      \"id\": \"identity--%s\",\n"
-		"      \"created\": \"%s\",\n"
-		"      \"modified\": \"%s\",\n"
-		"      \"name\": \"MMT-Probe %u\",\n"
-		"      \"identity_class\": \"system\",\n"
-		"      \"extensions\": {\n"
-		"        \"x-probe-id-ext\": {\n"
-		"          \"extension_type\": \"property-extension\",\n"
-		"          \"probe-id\": %u,\n"
-		"          \"input-source\": \"",
+		"{\"type\":\"identity\","
+		"\"spec_version\":\"2.1\","
+		"\"id\":\"identity--%s\","
+		"\"created\":\"%s\","
+		"\"modified\":\"%s\","
+		"\"name\":\"MMT-Probe %" PRIu32 "\","
+		"\"identity_class\":\"system\","
+		"\"extensions\":{"
+		"\"x-probe-id-ext\":{"
+		"\"extension_type\":\"property-extension\","
+		"\"probe-id\":%" PRIu32 ","
+		"\"input-source\":\"",
 		identity_uuid, IDENTITY_TIMESTAMP, IDENTITY_TIMESTAMP, probe_id, probe_id);
-	if (input_src)
-		sb_json_escape(&sb, input_src, strlen(input_src));
-	sb_printf(&sb,
-		"\"\n"
-		"        }\n"
-		"      }\n"
-		"    },\n");
+	sb_json_string(&sb, input_src);
+	sb_printf(&sb, "\"}}},");
 
 	/* observed-data */
 	sb_printf(&sb,
-		"    {\n"
-		"      \"type\": \"observed-data\",\n"
-		"      \"spec_version\": \"2.1\",\n"
-		"      \"id\": \"observed-data--%s\",\n"
-		"      \"created\": \"%s\",\n"
-		"      \"modified\": \"%s\",\n"
-		"      \"first_observed\": \"%s\",\n"
-		"      \"last_observed\": \"%s\",\n"
-		"      \"number_observed\": 1,\n"
-		"      \"object_refs\": [\n",
+		"{\"type\":\"observed-data\","
+		"\"spec_version\":\"2.1\","
+		"\"id\":\"observed-data--%s\","
+		"\"created\":\"%s\","
+		"\"modified\":\"%s\","
+		"\"first_observed\":\"%s\","
+		"\"last_observed\":\"%s\","
+		"\"number_observed\":1,"
+		"\"object_refs\":[",
 		observed_uuid, timestamp, timestamp, observed_ts, observed_ts);
 	for (int i = 0; i < addrs.count; i++)
-		sb_printf(&sb, "        \"%s--%s\",\n", addrs.items[i].type, addrs.items[i].uuid);
+		sb_printf(&sb, "\"%s--%s\",", addrs.items[i].type, addrs.items[i].uuid);
 	sb_printf(&sb,
-		"        \"x-attack-type--%s\"\n"
-		"      ],\n"
-		"      \"created_by_ref\": \"identity--%s\",\n"
-		"      \"extensions\": {\n"
-		"        \"x-observed-data-ext\": {\n"
-		"          \"extension_type\": \"property-extension\",\n"
-		"          \"description\": \"",
+		"\"x-attack-type--%s\"],"
+		"\"created_by_ref\":\"identity--%s\","
+		"\"extensions\":{"
+		"\"x-observed-data-ext\":{"
+		"\"extension_type\":\"property-extension\","
+		"\"description\":\"",
 		attack_uuid, identity_uuid);
-	sb_json_escape(&sb, desc_ptr, desc_len);
-	sb_printf(&sb,
-		"\"\n"
-		"        }\n"
-		"      }\n"
-		"    },\n");
+	sb_json_string(&sb, description);
+	sb_printf(&sb, "\"}}},");
 
 	/* address SCOs */
 	for (int i = 0; i < addrs.count; i++)
 		sb_printf(&sb,
-			"    {\n"
-			"      \"type\": \"%s\",\n"
-			"      \"spec_version\": \"2.1\",\n"
-			"      \"id\": \"%s--%s\",\n"
-			"      \"value\": \"%s\"\n"
-			"    },\n",
+			"{\"type\":\"%s\","
+			"\"spec_version\":\"2.1\","
+			"\"id\":\"%s--%s\","
+			"\"value\":\"%s\"},",
 			addrs.items[i].type, addrs.items[i].type,
 			addrs.items[i].uuid, addrs.items[i].value);
 
@@ -709,46 +668,37 @@ int construct_alert_stix_format(const char *message_body,
 	 * description, or "mmt-security rule <id>" when descriptions are not
 	 * reported. */
 	sb_printf(&sb,
-		"    {\n"
-		"      \"type\": \"x-attack-type\",\n"
-		"      \"id\": \"x-attack-type--%s\",\n"
-		"      \"name\": \"", attack_uuid);
-	if (desc_len > 0)
-		sb_json_escape(&sb, desc_ptr, desc_len);
+		"{\"type\":\"x-attack-type\","
+		"\"id\":\"x-attack-type--%s\","
+		"\"name\":\"", attack_uuid);
+	if (description[0] != '\0')
+		sb_json_string(&sb, description);
 	else
-		sb_printf(&sb, "mmt-security rule %s", rule_id_buf);
+		sb_printf(&sb, "mmt-security rule %s", rule_id);
 	sb_printf(&sb,
-		"\",\n"
-		"      \"created\": \"%s\",\n"
-		"      \"modified\": \"%s\",\n"
-		"      \"extensions\": {\n"
-		"        \"x-attack-type-ext\": {\n"
-		"          \"extension_type\": \"new-sdo\",\n"
-		"          \"priority\": \"%s\",\n"
-		"          \"verdict\": \"",
+		"\","
+		"\"created\":\"%s\","
+		"\"modified\":\"%s\","
+		"\"extensions\":{"
+		"\"x-attack-type-ext\":{"
+		"\"extension_type\":\"new-sdo\","
+		"\"priority\":\"%s\","
+		"\"verdict\":\"",
 		timestamp, timestamp, priority);
-	sb_json_escape(&sb, verdict, strlen(verdict));
-	sb_printf(&sb, "\",\n"
-		"          \"rule_type\": \"");
-	sb_json_escape(&sb, rule_type, strlen(rule_type));
+	sb_json_string(&sb, verdict);
+	sb_printf(&sb, "\",\"rule_type\":\"");
+	sb_json_string(&sb, rule_type);
 	sb_printf(&sb,
-		"\"\n"
-		"        }\n"
-		"      },\n"
-		"      \"external_references\": [\n"
-		"        {\n"
-		"          \"source_name\": \"mmt-security\",\n"
-		"          \"external_id\": \"%s\"\n"
-		"        }\n"
-		"      ]\n"
-		"    }\n"
-		"  ]\n"
-		"}",
-		rule_id_buf);
+		"\"}},"
+		"\"external_references\":[{"
+		"\"source_name\":\"mmt-security\","
+		"\"external_id\":\"%s\"}]"
+		"}]}",   /* end of x-attack-type, objects and bundle */
+		rule_id);
 
 	if (sb.overflow) {
 		log_write(LOG_WARNING, "STIX bundle of rule %s does not fit in %zu bytes, "
-		          "the alert is reported in CSV format", rule_id_buf, out_size);
+		          "the alert is reported in CSV format", rule_id, out_size);
 		return 0;
 	}
 	return 1;

@@ -1255,6 +1255,8 @@ probe_conf_t* conf_load_from_file( const char* filename ){
 	conf->reports.microflow = _parse_microflow_block( cfg );
 
 	conf->reports.security = _parse_security_block( cfg );
+	conf->reports.security->probe_conf = conf;
+
 	conf->reports.session = _parse_session_block( cfg );
 
 

@@ -193,7 +193,8 @@ ifdef SECURITY_MODULE
     LIB_SECURITY := -l:libmmt_security2.so
   endif
   
-  MODULE_LIBS  += -L$(MMT_SECURITY_DIR)/lib $(LIB_SECURITY) -lxml2
+  # -luuid: deterministic ids of the STIX 2.1 alert bundles (stix_format.c)
+  MODULE_LIBS  += -L$(MMT_SECURITY_DIR)/lib $(LIB_SECURITY) -lxml2 -luuid
   MODULE_FLAGS += -I$(MMT_SECURITY_DIR)/include -DSECURITY_MODULE
   MODULE_SRCS  += $(wildcard $(SRC_DIR)/modules/security/*.c)
 endif
@@ -230,14 +231,6 @@ $(eval $(call check_module,DYNAMIC_CONFIG_MODULE))
 ifdef DYNAMIC_CONFIG_MODULE
   MODULE_FLAGS += -DDYNAMIC_CONFIG_MODULE
   MODULE_SRCS  += $(wildcard $(SRC_DIR)/modules/dynamic_conf/*.c)
-endif
-
-# Emit security alerts as STIX 2.1 bundles instead of the default CSV row
-$(eval $(call check_module,STIX_FORMAT))
-ifdef STIX_FORMAT
-  MODULE_LIBS  += -luuid
-  MODULE_FLAGS += -DSTIX_FORMAT
-  MODULE_SRCS  += $(wildcard $(SRC_DIR)/modules/output_format/*.c)
 endif
 
 #################### Other optional parameters for compiling ######################

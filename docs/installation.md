@@ -178,8 +178,10 @@ make MONGODB_MODULE compile
 ##### `SECURITY_MODULE`
 
 These compile options require `MMT-Security` to be installed respectively (see https://github.com/montimage/mmt-security).
+The module also builds the STIX 2.1 output of security alerts (`security.output-format = STIX`), which needs `libuuid`.
 
 ```bash
+sudo apt-get install uuid-dev # required by the STIX 2.1 output of security alerts
 #support mmt-security
 make SECURITY_MODULE compile
 ```

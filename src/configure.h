@@ -18,6 +18,8 @@
 
 #define MMT_USER_AGENT_THRESHOLD 0x20 //32KB
 
+typedef struct probe_conf_struct probe_conf_t;
+
 typedef struct multi_thread_conf_struct{
 	uint16_t thread_count;
 	uint32_t thread_queue_packet_threshold;
@@ -166,6 +168,7 @@ typedef struct security_conf_struct{
 	}lib;
 	//indicate which IP will be analyzed in case of IP-in-IP
 	conf_ip_encapsulation_index_t ip_encapsulation_index;
+	const probe_conf_t *probe_conf;
 }security_conf_t;
 
 
@@ -322,7 +325,7 @@ typedef struct query_report_struct{
 /**
  * Configuration of MMT-Probe
  */
-typedef struct probe_conf_struct{
+struct probe_conf_struct{
 
 	bool is_enable_ip_fragmentation_report;
 	bool is_enable_proto_no_session_report; //report informations about fragmentation
@@ -369,7 +372,7 @@ typedef struct probe_conf_struct{
 	char *license_file;
 
 	input_source_conf_t *input;
-}probe_conf_t;
+};
 
 
 /**

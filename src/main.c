@@ -54,10 +54,7 @@
 
 #ifdef SECURITY_MODULE
 #include "modules/security/security.h"
-#endif
-
-#ifdef STIX_FORMAT
-#include "modules/output_format/stix_format.h"
+#include "modules/security/stix_format.h"
 #endif
 
 #ifdef DYNAMIC_CONFIG_MODULE
@@ -429,7 +426,7 @@ static int _main_processing( int argc, char** argv ){
 
 	log_write( LOG_INFO, "MMT-DPI %s", mmt_version() );
 
-#if defined STIX_FORMAT && defined SECURITY_MODULE
+#ifdef SECURITY_MODULE
 	if( context->config->reports.security != NULL
 			&& !stix_format_set_priority( context->config->reports.security->stix_priority ) ){
 		log_write( LOG_ERR, "Cannot parse security.stix-priority! Exiting!" );

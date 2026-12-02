@@ -30,6 +30,8 @@
 
 
 #include "security.h"
+#include "stix_format.h"
+#include "../../context.h"
 //dpi_message_set_data function to set data to message_t
 #include <dpi_message_t.h>
 
@@ -137,7 +139,7 @@ static inline bool _extract_data_for_specific_attribute(security_context_t *cont
 		return true;
 
 
-	//append data to a security message that will be sent to MMT-Security
+	//append data to a security message that will be sent to MMT-Security library
 	set_element_data_message_t( msg, proto_id, att_id, data, MMT_SEC_MSG_DATA_TYPE_BINARY, *data_len );
 
 	return true;
@@ -267,7 +269,7 @@ static void _print_security_verdict(
 	//depending on the configuration of security.report-rule-description,
 	// we include the description of the rule or not
 	const char *description = context->config->is_report_rule_description? rule->description : "";
-	const char *exec_trace  = mmt_convert_execution_trace_to_json_string( trace, rule );
+
 
 	int i;
 	struct timeval ts;
@@ -275,19 +277,33 @@ static void _print_security_verdict(
 
 	char message[ MAX_LENGTH_REPORT_MESSAGE + 1 ];
 	int offset = 0;
-	STRING_BUILDER_WITH_SEPARATOR( offset, message, sizeof( message ), ",",
+
+	//STIX output format: the bundle is built directly from the rule and its
+	// execution trace, then written as is (no CSV common columns).
+	if( context->config->output_format == OUTPUT_FORMAT_STIX_2_1 ){
+
+		if( construct_alert_stix_format( rule, verdict_type_string[verdict], description, trace, &ts,
+					context->config->probe_conf->probe_id,
+					context->config->probe_conf->input->input_source,
+					message, MAX_LENGTH_REPORT_MESSAGE ))
+		output_write( context->output, context->config->output_channels, message );
+	} else {
+		const char *exec_trace  = mmt_convert_execution_trace_to_json_string( trace, rule );
+
+		STRING_BUILDER_WITH_SEPARATOR( offset, message, sizeof( message ), ",",
 			__INT( rule->id ),
 			__STR( verdict_type_string[verdict] ),
 			__STR( rule->type_string ),
 			__STR( description ), //string with quotes
 			__ARR( exec_trace )   //string without quotes
-	);
+		);
 
-	output_write_report( context->output,
+		output_write_report( context->output,
 				context->config->output_channels,
 				SECURITY_REPORT_TYPE,
 				&ts,
 				message);
+	}
 
 	uint32_t ip_src;
 	//when security detect an anomaly ==> redirect all traffic coming from an IP source to lpi

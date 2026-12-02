@@ -275,17 +275,23 @@ This reports security problems detected by MMT-Security
 10,123,"eth1",1452523000.331799,4,"detected","attack","Two successive TCP SYN requests but with different destnation addresses.",{"event_12":{"timestamp":1452523000.158154,"description":"SYN request","attributes":[["ip.src","192.168.0.20"],["ip.dst","67.196.156.65"],["tcp.flags","2"]]},"event_13":{"timestamp":1452523000.329879,"description":"SYN request","attributes":[["ip.src","192.168.0.20"],["ip.dst","66.235.120.127"],["tcp.flags","2"]]}}
 ```
 
-### STIX 2.1 alternative output (compile-time flag `STIX_FORMAT`)
+### STIX 2.1 alternative output
 
-When mmt-probe is built with `make STIX_FORMAT=1` (needs `libuuid` >= 2.31
-for `uuid_generate_sha1`, package `uuid-dev`), security reports are emitted
+When setting `security.output-format=STIX`
+(either via `-X` parameter or the parameter `output-format` of `security` block in `mmt-probe.conf`), 
+security reports are emitted
 as a STIX 2.1 JSON bundle in place of the CSV row above, one bundle per
-alert. Other report types are unaffected. If a bundle does not fit in the
+alert. The bundle is built directly from the alert given by mmt-security (the
+rule and its execution trace, i.e. the typed attributes of the packets that
+validated each event), not by re-parsing the CSV / JSON report. The STIX builder is part of every MMT-Probe
+compiled with the security module (`SECURITY_MODULE`, which links
+`libuuid`); the format is chosen at run time by `security.output-format`. Other report types are unaffected. If a bundle does not fit in the
 report buffer (6000 bytes), a warning is logged and the alert is reported in
 the CSV format instead.
 
 The unit test of the bundle builder is run with `make test-stix` (needs
-`gcc` and `uuid-dev` only).
+`gcc`, `uuid-dev` and the headers of MMT-DPI and MMT-Security; it does not
+link with their libraries).
 
 A bundle contains, in this order:
 
@@ -310,8 +316,8 @@ A bundle contains, in this order:
 | `observed-data.extensions.x-observed-data-ext.description` | rule description; `""` when `security.report-rule-description = false` |
 | `x-attack-type.name` | rule description; `mmt-security rule <rule id>` when descriptions are not reported |
 | `x-attack-type.external_references[0]` | `source_name = "mmt-security"`, `external_id = <rule id>`. No `url` is emitted |
-| `x-attack-type.extensions.x-attack-type-ext.verdict` | `verdict` column of the CSV report (`detected`, `not_detected`, `respected`, `not_respected`, `unknown`). A value of 32 characters or more is truncated to 31 and a warning is logged (rate-limited); the alert is kept |
-| `x-attack-type.extensions.x-attack-type-ext.rule_type` | `type` column of the CSV report (`attack`, `evasion`, `security`, `test`); truncated like `verdict` |
+| `x-attack-type.extensions.x-attack-type-ext.verdict` | verdict of the alert, as in the `verdict` column of the CSV report (`detected`, `not_detected`, `respected`, `not_respected`, `unknown`) |
+| `x-attack-type.extensions.x-attack-type-ext.rule_type` | type of the rule, as in the `type` column of the CSV report (`attack`, `evasion`, `security`, `test`) |
 | `x-attack-type.extensions.x-attack-type-ext.priority` | `critical`, `high`, `medium` or `low`: from `security.stix-priority` if it lists the rule, otherwise from the rule type (see *Priority* below). STIX only: the CSV and JSON reports have no priority |
 | ids of `bundle`, `observed-data`, `x-attack-type` | deterministic, derived from the alert (see *Identifiers* below): the same alert always gives the same ids, in every run of the probe |
 | id of `identity` | deterministic, derived from the probe id and the input source: one identity per probe and input (see *Identifiers* below) |
@@ -352,8 +358,10 @@ gives the same ids):
 
 1. alert namespace = UUIDv5 with the STIX namespace
    `00abedb4-aa42-466c-9c01-fed23315a9b7` and the name
-   `mmt-probe|<probe-id>|<seconds>.<microseconds, 6 digits>|<rule id>|<trace>`,
-   where `<trace>` is the `history` column (the event trace JSON) as emitted;
+   `mmt-probe|<probe-id>|<seconds>.<microseconds, 6 digits>|<rule id>|<events>`,
+   where `<events>` is, for each event of the trace in order,
+   `<event index>:<seconds>.<microseconds, 6 digits>:<packet counter>;`
+   (the `timestamp` and `counter` of each event of the `history` column);
 2. id of each object = SHA-1 name-based UUID with the alert namespace and the
    object type as name (`bundle`, `observed-data`, `x-attack-type`),
    computed as UUIDv5 but with the version field set to 4;
@@ -379,35 +387,40 @@ Version 4 is used because STIX 2.1 recommends UUIDv4 for SDOs and bundles,
 and `stix2-validator` 3.2.0 rejects any other version on custom objects
 (`x-attack-type`). The objects of one bundle have distinct ids; two alerts
 differ in bundle, `observed-data` and `x-attack-type` ids as soon as their
-probe, time (microsecond), rule or trace differ. Address SCOs keep their UUIDv5 ids (above), shared across alerts.
+probe, time (microsecond), rule or events (packet time or counter) differ. Address SCOs keep their UUIDv5 ids (above), shared across alerts.
 
 No field is labelled as a simulation (the former
 `x-simulation-ext.simulation = "Simulated attack"` was removed).
 
 #### Address extraction rules
 
-Addresses are read from the alert trace (the `history` column above), whose
-attributes are serialized as `["<key>","<value>"]`. Only string values are
-considered.
+Addresses are read from the alert's execution trace: the attributes that
+each event of the rule uses (those shown in the `history` column above),
+with the data type MMT-DPI gives them. An attribute of type IPv4 address
+gives an `ipv4-addr`, IPv6 address an `ipv6-addr` (canonical form), MAC
+address a `mac-addr` (lowercase, colon-separated). A string attribute is an
+address only when named `src_ip` / `dst_ip` (case-insensitive, e.g.
+`ocpp_data.src_ip`, `cicflow_data.Src_IP`) and its value parses as an IP.
 
-1. **Source IP**: the first `ip.src` value; if there is none, the first value
-   of a key ending in `.src_ip` (case-insensitive, e.g. `ocpp_data.src_ip`).
-2. **Destination IP**: same with `ip.dst` / `.dst_ip`.
-3. **ARP and Ethernet addresses**, in trace order: `arp.ar_sip`, `arp.ar_tip`
-   (IP) and `arp.ar_sha`, `arp.ar_tha`, `ethernet.src`, `ethernet.dst` (MAC).
+1. **Source IP**: the first `ip.src` / `ipv6.src` of the trace; if there is
+   none, the first `<proto>.src_ip`.
+2. **Destination IP**: same with `ip.dst` / `ipv6.dst` / `<proto>.dst_ip`.
+3. **Every other address** of the trace, in trace order: e.g. `arp.ar_sip`,
+   `arp.ar_tip`, `arp.ar_sha`, `arp.ar_tha`, `ethernet.src`, `ethernet.dst`,
+   and the IPs of the other events when they differ from steps 1 and 2.
 
-A value that parses as IPv4 gives an `ipv4-addr`, as IPv6 an `ipv6-addr`
-(canonical form). MAC addresses give a `mac-addr` in the STIX form
-(lowercase, colon-separated). Values are skipped, so no object is emitted,
-when they are empty or not a valid address, when an ARP IP is `0.0.0.0`, and
-when a MAC is the broadcast `ff:ff:ff:ff:ff:ff` or `00:00:00:00:00:00`. Each
+Values are skipped, so no object is emitted, when they are not a valid
+address, when an IP of step 3 is unspecified (`0.0.0.0`, `::`), and when a
+MAC is the broadcast `ff:ff:ff:ff:ff:ff` or `00:00:00:00:00:00`. Each
 distinct address appears once per bundle (at most 16 address objects).
 
 Consequences:
 
-- An alert whose trace has `ip.src` and `ip.dst` (and no ARP/Ethernet
-  attribute) has exactly two `ipv4-addr` objects (one if source and
-  destination are equal): the source first, then the destination.
+- An alert whose events all have the same `ip.src` and `ip.dst` (and no
+  other address attribute) has exactly two `ipv4-addr` objects (one if
+  source and destination are equal): the source first, then the
+  destination. A multi-event alert whose events involve other hosts also
+  lists their addresses (step 3).
 - An ARP-conflict alert (rules 4 and 5, *IPv4 address conflict detection
   (RFC5227)*) has the contested IP (`arp.ar_sip` / `arp.ar_tip`) and the MAC
   addresses that claim it (`arp.ar_sha`), plus for rule 4 the requester's
@@ -435,7 +448,9 @@ MITRE ATT&CK identifiers are not currently propagated by mmt-security and are
 therefore not included in the bundle.
 
 #### Example:
-An ARP-conflict alert (rule 4), ids shortened:
+Each bundle is emitted as compact JSON on a single line (no indentation, no
+newline, no space between tokens). An ARP-conflict alert (rule 4), ids
+shortened and indented here for readability:
 ```JSON
 {
   "type": "bundle",
