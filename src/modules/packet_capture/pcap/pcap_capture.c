@@ -220,9 +220,15 @@ static inline void _got_a_packet_smp( u_char* user, const struct pcap_pkthdr *pc
 	pkt_header->caplen    = pcap_header->caplen;
 	pkt_header->ts        = pcap_header->ts;
 	pkt_header->user_args = NULL;
+
+	// each element in the spsc_ring is allocated to contain pkt_header + snap_len
+	// ==> limit packet size to snap_len
+	if( pkt_header->caplen > context->config->input->snap_len )
+		pkt_header->caplen = context->config->input->snap_len ;
+
 	//put data in the same memory segment but after sizeof( pkt )
 	void *pkt_data    =  pkt_header + 1;
-	memcpy( pkt_data, pcap_data, pcap_header->caplen );
+	memcpy( pkt_data, pcap_data, pkt_header->caplen );
 
 	//queue is full??
 	while(  unlikely( data_spsc_ring_push_tmp_element( &worker_context->pcap->fifo ) != QUEUE_SUCCESS )){

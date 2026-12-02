@@ -474,6 +474,8 @@ static inline input_source_conf_t * _parse_input_source( cfg_t *cfg ){
 #endif
 
 	ret->snap_len    = cfg_getint( cfg, "snap-len" );
+	if( ret->snap_len == 0 )
+		ret->snap_len = 65535;
 	ret->buffer_size = cfg_getint( cfg, "buffer-size" );
 	ret->timeout     = cfg_getint( cfg, "timeout" );
 	ret->pcap_filter = _cfg_get_str(cfg, "pcap-filter");
