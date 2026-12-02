@@ -87,6 +87,11 @@ typedef struct input_source_conf_struct{
 	IF_ENABLE_DPDK( char *dpdk_options; )
 }input_source_conf_t;
 
+typedef enum {
+	OUTPUT_FORMAT_CSV,
+	OUTPUT_FORMAT_JSON,
+	OUTPUT_FORMAT_STIX_2_1
+} output_format_t;
 
 typedef enum {
 	CONF_OUTPUT_CHANNEL_NONE    = 0,
@@ -151,6 +156,7 @@ typedef struct security_conf_struct{
 	uint16_t threads_size;
 	char *excluded_rules;
 	char *rules_mask;
+	output_format_t output_format;
 	char *stix_priority; //per-rule priority override of STIX bundles, e.g., "(critical:4,5)(high:56)"
 	output_channel_conf_t output_channels;
 	struct{
@@ -271,6 +277,7 @@ typedef struct radius_report_conf_struct{
 }radius_report_conf_t;
 
 
+
 typedef struct output_conf_struct{
 	bool is_enable;
 	uint32_t cache_max;
@@ -282,7 +289,7 @@ typedef struct output_conf_struct{
 	mqtt_output_conf_t *mqtt;
 	mongodb_output_conf_t *mongodb;
 	socket_output_conf_t *socket;
-	enum {OUTPUT_FORMAT_CSV, OUTPUT_FORMAT_JSON} format;
+	output_format_t format;
 }output_conf_t;
 
 

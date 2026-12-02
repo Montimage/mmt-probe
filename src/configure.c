@@ -65,6 +65,8 @@ bool conf_parse_output_format(int *result, const char *value) {
 		*(int *) result = OUTPUT_FORMAT_CSV;
 	else if (strcasecmp(value, "JSON") == 0)
 		*(int *) result = OUTPUT_FORMAT_JSON;
+	else if (strcasecmp(value, "STIX") == 0)
+		*(int *) result = OUTPUT_FORMAT_STIX_2_1;
 	else {
 		return false;
 	}
@@ -72,13 +74,22 @@ bool conf_parse_output_format(int *result, const char *value) {
 }
 
 static inline int _parse_output_format(cfg_t *cfg, cfg_opt_t *opt, const char *value, void *result) {
-	if( conf_parse_output_format( result, value ))
+	if( conf_parse_output_format( result, value ) &&
+			//currently STIX only for security alerts
+			(*(int*)result) != OUTPUT_FORMAT_STIX_2_1)
 		return 0;
 
 	cfg_error(cfg, "Invalid '%s' for option '%s'. Use either CSV or JSON.", value, cfg_opt_name(opt));
 	return -1;
 }
 
+static inline int _parse_alert_output_format(cfg_t *cfg, cfg_opt_t *opt, const char *value, void *result) {
+	if( conf_parse_output_format( result, value ))
+		return 0;
+
+	cfg_error(cfg, "Invalid '%s' for option '%s'. Use either CSV, JSON or STIX.", value, cfg_opt_name(opt));
+	return -1;
+}
 
 bool conf_parse_output_socket_type(int *result, const char *value) {
 	if (IS_EQUAL_STRINGS(value, "UNIX") )
@@ -229,6 +240,7 @@ static inline cfg_t *_load_cfg_from_file(const char *filename) {
 			CFG_INT("thread-nb",    0, CFGF_NONE),
 			CFG_STR("rules-mask",   0, CFGF_NONE),
 			CFG_STR("exclude-rules",   0, CFGF_NONE),
+			CFG_INT_CB("output-format", OUTPUT_FORMAT_CSV, CFGF_NONE, _parse_alert_output_format),
 			CFG_STR("stix-priority",   0, CFGF_NONE),
 			CFG_STR_LIST("output-channel", "{}", CFGF_NONE),
 
@@ -1065,6 +1077,7 @@ static inline security_conf_t *_parse_security_block( cfg_t *cfg ){
 	ret->threads_size = cfg_getint( cfg, "thread-nb" );
 	ret->excluded_rules = _cfg_get_str(cfg, "exclude-rules" );
 	ret->rules_mask = _cfg_get_str(cfg, "rules-mask" );
+	ret->output_format = cfg_getint( cfg, "output-format");
 	ret->stix_priority = _cfg_get_str(cfg, "stix-priority" );
 	ret->output_channels = _parse_output_channel( cfg );
 
