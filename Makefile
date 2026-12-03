@@ -9,7 +9,7 @@ APP = probe
 
 #get git version abbrev
 GIT_VERSION := $(shell git log --format="%h" -n 1)
-VERSION     := 1.6.5
+VERSION     := 1.7.0
 
 ifndef TOP_DIR
   #current directory
@@ -142,6 +142,9 @@ else
   -include mk/compile-pcap.mk
 endif
 
+
+docker-image:
+	docker build -t "mmt-probe:$(VERSION)" .
 
 #other makefiles
 -include mk/serial-key.mk

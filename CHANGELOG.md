@@ -1,3 +1,10 @@
+## v1.7.0 (03 Dec 2026)
+ - fixed bug, which attributes non-session VLAN packets to different workers, leads to non alerts for non-session security rules, such as ARP spoofing (rule 4/5)
+ - fixed bug for HTTP reconstruction payload
+ - add username/password for kafka authentication
+ - add STIX format capability for security alerts
+ 
+
 ## v1.6.5 (05 Nov 2026)
   - fixed bug which generated session-based reports every packet 
 
