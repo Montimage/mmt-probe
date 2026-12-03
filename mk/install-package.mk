@@ -34,8 +34,8 @@ endif
 
 #1. When use build using STATIC_LINK, we do not need mmt-dpi, mmt-security package
 ifndef STATIC_LINK
-  RPM_DEPENDING_PACKAGES += mmt-dpi >= 1.7.1  #for .rpm file
-  DEB_DEPENDING_PACKAGES += mmt-dpi (>= 1.7.1)#for .def file
+  RPM_DEPENDING_PACKAGES += mmt-dpi >= 1.10.1  #for .rpm file (1.10.1: own session counters of tunnels, issue #10)
+  DEB_DEPENDING_PACKAGES += mmt-dpi (>= 1.10.1)#for .def file
 
 #2. When security enable => we need mmt-security package
 ifdef SECURITY_MODULE

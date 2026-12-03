@@ -75,19 +75,6 @@ typedef struct session_stat_struct {
 
 	flow_stat_data_t volumes;
 
-	// Own statistics of the session, counted by MMT-Probe (see _update_own_stat):
-	//  a packet is counted only in its innermost session, e.g., IPv6 of ETH.IP.UDP.GTP.IPV6.TCP.
-	// They are cumulative while `volumes`, `payload` and `packets` are their values at the last report.
-	// We do not use get_session_total_xx of mmt-dpi as they count a packet in all of its sessions,
-	//  e.g., in both IP and IPv6 sessions of ETH.IP.UDP.GTP.IPV6.TCP (see issue #10).
-	struct{
-		flow_stat_data_t volumes;
-#ifndef SIMPLE_REPORT
-		flow_stat_data_t payload;
-		flow_stat_data_t packets;
-#endif
-	}own;
-
 	// Last-seen ethertype of an UNKNOWN protocol to append ".high.low" to its path,
 	//  e.g., profinet 0x8892 becomes 99.0.136.146
 	uint16_t last_unknown_ethertype;

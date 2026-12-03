@@ -226,21 +226,23 @@ void session_report_emit_uncovered_eth_report( const ipacket_t * ipacket, dpi_co
 #ifndef SIMPLE_REPORT
 //This callback is called by DPI periodically
 static inline void _print_ip_session_report (const mmt_session_t * dpi_session, session_stat_t * session_stat, const dpi_context_t *context){
-	uint64_t ul_packets = session_stat->own.packets.upload;
-	uint64_t dl_packets = session_stat->own.packets.download;
+	//own statistics of the session: a packet is counted only in its innermost session,
+	// e.g., not in the GTP tunnel carrying it (issue #10, needs mmt-dpi >= 1.10.1)
+	uint64_t ul_packets = get_session_ul_packet_count(dpi_session);
+	uint64_t dl_packets = get_session_dl_packet_count(dpi_session);
 	uint64_t total_packets = ul_packets + dl_packets;
-
-	uint64_t ul_volumes = session_stat->own.volumes.upload;
-	uint64_t dl_volumes = session_stat->own.volumes.download;
-	uint64_t total_volumes = ul_volumes + dl_volumes;
 
 	// check the condition if in the last interval there was a protocol activity or not
 	// => no new packets since the last report times
 	if( total_packets == (session_stat->packets.upload + session_stat->packets.download) )
 		return;
 
-	uint64_t ul_payload = session_stat->own.payload.upload;
-	uint64_t dl_payload = session_stat->own.payload.download;
+	uint64_t ul_volumes = get_session_ul_byte_count(dpi_session);
+	uint64_t dl_volumes = get_session_dl_byte_count(dpi_session);
+	uint64_t total_volumes = ul_volumes + dl_volumes;
+
+	uint64_t ul_payload = get_session_ul_data_byte_count(dpi_session);
+	uint64_t dl_payload = get_session_dl_data_byte_count(dpi_session);
 	uint64_t total_payload = ul_payload + dl_payload;
 
 	const proto_hierarchy_t * proto_hierarchy = get_session_protocol_hierarchy(dpi_session);
@@ -422,8 +424,8 @@ static inline void _print_ip_session_report (const mmt_session_t * dpi_session, 
 //This callback is called by DPI periodically
 static inline void _print_ip_session_report (const mmt_session_t * dpi_session, session_stat_t * session, const dpi_context_t *context){
 
-	uint64_t ul_volumes = session->own.volumes.upload;
-	uint64_t dl_volumes = session->own.volumes.download;
+	uint64_t ul_volumes = get_session_ul_byte_count(dpi_session);
+	uint64_t dl_volumes = get_session_dl_byte_count(dpi_session);
 
 	if( unlikely( ul_volumes + dl_volumes == 0 ))
 		return;
@@ -634,35 +636,8 @@ static inline int32_t _get_protocol_index_after_session( uint32_t proto_id, cons
 	return -1;
 }
 
-/**
- * Update own statistics of the session of a packet, i.e., its innermost session,
- *  so that each packet is counted only once, with its whole length, e.g.,
- *    ETH.IP.UDP.GTP.ETH.IP.IPV6.TCP : session of IPV6
- *    ETH.IP.UDP.GTP.ETH.PTP         : session of the first IP (GTP tunnel)
- * The sessions carrying it (tunnels) count only the packets ending in them, e.g., GTP echo.
- */
-static inline void _update_own_stat( const ipacket_t * ipacket, session_stat_t * session_stat ){
-	const mmt_session_t *dpi_session = ipacket->session;
-	//the same definition of upload as get_session_total_ul_xx of mmt-dpi
-	bool is_upload = (get_session_last_packet_direction( dpi_session ) == get_session_setup_direction( dpi_session ));
-	*(is_upload ? &session_stat->own.volumes.upload : &session_stat->own.volumes.download) += ipacket->p_hdr->len;
-#ifndef SIMPLE_REPORT
-	//payload of TCP or UDP, as get_session_total_xx_data_byte_count of mmt-dpi
-	uint32_t payload = 0;
-	int32_t index = _get_protocol_index_after_session( PROTO_TCP, dpi_session );
-	uint32_t *tcp_len = (index == -1)? NULL : get_attribute_extracted_data_at_index( ipacket, PROTO_TCP, TCP_PAYLOAD_LEN, index );
-	index = _get_protocol_index_after_session( PROTO_UDP, dpi_session );
-	uint16_t *udp_len = (index == -1)? NULL : get_attribute_extracted_data_at_index( ipacket, PROTO_UDP, UDP_LEN, index );
-	if( tcp_len )
-		payload = *tcp_len;
-	else if( udp_len && *udp_len > 8 )
-		payload = *udp_len - 8; //UDP header
-
-	*(is_upload ? &session_stat->own.payload.upload : &session_stat->own.payload.download) += payload;
-	*(is_upload ? &session_stat->own.packets.upload : &session_stat->own.packets.download) += 1;
-#endif
-
-	//remember ethertype of UNKNOWN protocol to append to the protocol path
+//remember ethertype of UNKNOWN protocol to append to the protocol path
+static inline void _update_unknown_ethertype( const ipacket_t * ipacket, session_stat_t * session_stat ){
 	int len = _get_effective_len( ipacket->proto_hierarchy );
 	uint16_t ethertype = _get_unknown_ethertype( ipacket, len - 1 );
 	if( ethertype )
@@ -672,7 +647,7 @@ static inline void _update_own_stat( const ipacket_t * ipacket, session_stat_t *
 int session_report_callback_on_receiving_packet(const ipacket_t * ipacket, session_stat_t * session_stat, dpi_context_t *context ){
 	if( unlikely( session_stat == NULL ))
 		return 0;
-	_update_own_stat( ipacket, session_stat );
+	_update_unknown_ethertype( ipacket, session_stat );
 
 #ifndef SIMPLE_REPORT
 
@@ -778,9 +753,6 @@ static inline void
 	ret &= register_extraction_attribute(mmt_handler, PROTO_TCP, TCP_DEST_PORT);
 	ret &= register_extraction_attribute(mmt_handler, PROTO_UDP, UDP_SRC_PORT);
 	ret &= register_extraction_attribute(mmt_handler, PROTO_UDP, UDP_DEST_PORT);
-	//to calculate payload
-	ret &= register_extraction_attribute(mmt_handler, PROTO_UDP, UDP_LEN);
-	ret &= register_extraction_attribute(mmt_handler, PROTO_TCP, TCP_PAYLOAD_LEN);
 	//ethertype of UNKNOWN protocols
 	ret &= register_extraction_attribute(mmt_handler, PROTO_ETHERNET, ETH_PROTOCOL);
 

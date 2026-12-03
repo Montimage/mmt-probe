@@ -98,7 +98,7 @@ If protocol without session is enabled, MMT probe will periodically report stati
 
 This report is a session based reporting (When session report is enable). Session is based on IP source, IP destination, source port and destination port. 
 
-A packet having nested sessions, e.g., `ETH.IP.UDP.GTP.IP.TCP`, is counted (packets, data volume including all its headers, payload) only in its innermost session, e.g., the one of the IP after GTP.
+A packet having nested sessions, e.g., `ETH.IP.UDP.GTP.IP.TCP`, is counted (packets, data volume including all its headers, payload) only in its innermost session, e.g., the one of the IP after GTP. This requires MMT-DPI 1.10.1 or later: older versions report wrong values for a tunnel whose uplink and downlink use different outer flows (see issue #10).
 A session carrying nested sessions (tunnel) counts only the packets ending in it, e.g., GTP echo or `ETH.IP.UDP.GTP.ETH.PTP`, and its protocol path stops before the nested sessions, e.g., `99.178.376.141`.
 A packet having no IP, e.g., `ETH.PTP`, is reported in one report per packet (ARP is reported by the report having format id 99).
 Thus, the sum of all reports having format id 99 and 100 gives the total of the traffic.
