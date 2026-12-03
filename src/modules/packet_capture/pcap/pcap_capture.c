@@ -103,7 +103,8 @@ static inline uint32_t _get_packet_hash_number( const uint8_t *packet, size_t pk
 		port_dst = *((uint16_t *) &packet[ ip_offset + 8 + 2]);
 	}
 	else
-		port_dst = port_src = 0;
+		//not UDP, neither TCP ==> use default hash_number
+		return 0;
 
 	//naif symmetric hash function
 	uint32_t hash_number = (ip_src | ip_dst ) |  ( port_src | port_dst );
