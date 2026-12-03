@@ -18,6 +18,8 @@
 
 #define MMT_USER_AGENT_THRESHOLD 0x20 //32KB
 
+typedef struct probe_conf_struct probe_conf_t;
+
 typedef struct multi_thread_conf_struct{
 	uint16_t thread_count;
 	uint32_t thread_queue_packet_threshold;
@@ -51,6 +53,8 @@ typedef struct kafka_output_conf_struct{
 	internet_service_address_t host;
 	//further setting for kafka connection, such as, TLS certificate, cipher type, ...
 	char *topic_name;
+	char *username;
+	char *password;
 }kafka_output_conf_t;
 
 typedef struct mqtt_output_conf_struct{
@@ -85,6 +89,11 @@ typedef struct input_source_conf_struct{
 	IF_ENABLE_DPDK( char *dpdk_options; )
 }input_source_conf_t;
 
+typedef enum {
+	OUTPUT_FORMAT_CSV,
+	OUTPUT_FORMAT_JSON,
+	OUTPUT_FORMAT_STIX_2_1
+} output_format_t;
 
 typedef enum {
 	CONF_OUTPUT_CHANNEL_NONE    = 0,
@@ -149,6 +158,8 @@ typedef struct security_conf_struct{
 	uint16_t threads_size;
 	char *excluded_rules;
 	char *rules_mask;
+	output_format_t output_format;
+	char *stix_priority; //per-rule priority override of STIX bundles, e.g., "(critical:4,5)(high:56)"
 	output_channel_conf_t output_channels;
 	struct{
 		uint32_t input_max_message_size;
@@ -157,6 +168,7 @@ typedef struct security_conf_struct{
 	}lib;
 	//indicate which IP will be analyzed in case of IP-in-IP
 	conf_ip_encapsulation_index_t ip_encapsulation_index;
+	const probe_conf_t *probe_conf;
 }security_conf_t;
 
 
@@ -268,6 +280,7 @@ typedef struct radius_report_conf_struct{
 }radius_report_conf_t;
 
 
+
 typedef struct output_conf_struct{
 	bool is_enable;
 	uint32_t cache_max;
@@ -279,7 +292,7 @@ typedef struct output_conf_struct{
 	mqtt_output_conf_t *mqtt;
 	mongodb_output_conf_t *mongodb;
 	socket_output_conf_t *socket;
-	enum {OUTPUT_FORMAT_CSV, OUTPUT_FORMAT_JSON} format;
+	output_format_t format;
 }output_conf_t;
 
 
@@ -312,7 +325,7 @@ typedef struct query_report_struct{
 /**
  * Configuration of MMT-Probe
  */
-typedef struct probe_conf_struct{
+struct probe_conf_struct{
 
 	bool is_enable_ip_fragmentation_report;
 	bool is_enable_proto_no_session_report; //report informations about fragmentation
@@ -359,7 +372,7 @@ typedef struct probe_conf_struct{
 	char *license_file;
 
 	input_source_conf_t *input;
-}probe_conf_t;
+};
 
 
 /**

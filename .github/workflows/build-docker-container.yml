@@ -8,7 +8,7 @@ env:
   IMAGE: ghcr.io/montimage/mmt-probe
 
 jobs:
-  build:
+  build-docker-container:
     strategy:
       matrix:
         include:
@@ -55,7 +55,7 @@ jobs:
   # create a single tag (e.g. ghcr.io/montimage/mmt-probe:latest) to automatically 
   #  point to different images depending on the client's architecture
   manifest:
-    needs: build
+    needs: build-docker-container
     runs-on: ubuntu-24.04
 
     permissions:

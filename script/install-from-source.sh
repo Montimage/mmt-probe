@@ -5,9 +5,9 @@
 #DPI_VERSION="v1.7.10"
 #SECURITY_VERSION="main"
 
-# 13 Apr 2026
-# https://github.com/Montimage/mmt-dpi/commit/6b1c9f5380a4db616c90bec3cfeda72bce5920a0
-DPI_VERSION="6b1c9f5380a4db616c90bec3cfeda72bce5920a0"
+# 21 Nov 2026
+# https://github.com/Montimage/mmt-dpi/releases/tag/v1.11.0
+DPI_VERSION="v1.11.0"
 
 # 05 Nov 2026
 # https://github.com/Montimage/mmt-security/tree/v1.2.20
@@ -40,7 +40,7 @@ CPU=$(getconf _NPROCESSORS_ONLN)
 # install libraries 
 apt-get update && apt-get install -y \
 	git cmake gcc g++ cpp\
-	libconfuse-dev libpcap-dev libxml2-dev\
+	libconfuse-dev libpcap-dev libxml2-dev uuid-dev\
 	curl
 
 gcc -v

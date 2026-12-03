@@ -9,8 +9,12 @@
 #define SRC_LIB_MACRO_APPLY_H_
 
 //Count number of arguments inside __VA_ARGS__
-//Limit of number of arguments is 89
+//Limit of number of arguments is 127
 #define __COUNT_ARGS(X,\
+		X127,X126,X125,X124,X123,X122,X121,X120,\
+		X119,X118,X117,X116,X115,X114,X113,X112,X111,X110,\
+		X109,X108,X107,X106,X105,X104,X103,X102,X101,X100,\
+		X99,X98,X97,X96,X95,X94,X93,X92,X91,X90,\
 		X89,X88,X87,X86,X85,X84,X83,X82,X81,X80,\
 		X79,X78,X77,X76,X75,X74,X73,X72,X71,X70,\
 		X69,X68,X67,X66,X65,X64,X63,X62,X61,X60,\
@@ -22,6 +26,10 @@
 		X9,X8,X7,X6,X5,X4,X3,X2,X1,\
 		N,...) N
 #define COUNT_ARGS(...) __COUNT_ARGS(0, __VA_ARGS__ ,\
+		127,126,125,124,123,122,121,120,\
+		119,118,117,116,115,114,113,112,111,110,\
+		109,108,107,106,105,104,103,102,101,100,\
+		99,98,97,96,95,94,93,92,91,90,\
 		89,88,87,86,85,84,83,82,81,80,\
 		79,78,77,76,75,74,73,72,71,70,\
 		69,68,67,66,65,64,63,62,61,60,\
@@ -132,6 +140,48 @@
 #define __APPLY_87( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_86( SEPA, FUN, __VA_ARGS__ )
 #define __APPLY_88( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_87( SEPA, FUN, __VA_ARGS__ )
 #define __APPLY_89( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_88( SEPA, FUN, __VA_ARGS__ )
+
+#define __APPLY_90( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_89( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_91( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_90( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_92( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_91( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_93( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_92( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_94( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_93( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_95( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_94( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_96( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_95( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_97( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_96( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_98( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_97( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_99( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_98( SEPA, FUN, __VA_ARGS__ )
+
+#define __APPLY_100( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_99( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_101( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_100( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_102( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_101( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_103( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_102( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_104( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_103( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_105( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_104( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_106( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_105( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_107( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_106( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_108( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_107( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_109( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_108( SEPA, FUN, __VA_ARGS__ )
+
+#define __APPLY_110( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_109( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_111( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_110( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_112( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_111( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_113( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_112( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_114( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_113( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_115( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_114( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_116( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_115( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_117( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_116( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_118( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_117( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_119( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_118( SEPA, FUN, __VA_ARGS__ )
+
+#define __APPLY_120( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_119( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_121( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_120( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_122( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_121( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_123( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_122( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_124( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_123( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_125( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_124( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_126( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_125( SEPA, FUN, __VA_ARGS__ )
+#define __APPLY_127( SEPA, FUN, a, ... ) FUN( a ) SEPA() __APPLY_126( SEPA, FUN, __VA_ARGS__ )
 
 
 #define __APPLY_N( N, ... ) __APPLY_ ##N( __VA_ARGS__ )
