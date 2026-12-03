@@ -79,6 +79,12 @@ static void _protocols_stats_iterator(uint32_t proto_id, void * args) {
 			goto next_iteration_label;
 
 		get_protocol_stats_path( context->dpi_handler, proto_stats, &proto_hierarchy );
+		//skip the protocol inside an IP session, e.g., ETH.IP.UDP.GTP.ETH.ARP,
+		// as its packets are counted by session reports
+		for( i=0; i<proto_hierarchy.len; i++ )
+			if( proto_hierarchy.proto_path[i] == PROTO_IP || proto_hierarchy.proto_path[i] == PROTO_IPV6 )
+				goto next_iteration_label;
+
 		dpi_proto_hierarchy_ids_to_str(&proto_hierarchy, proto_path_str, sizeof( proto_path_str ) );
 
 		//report the stats instance

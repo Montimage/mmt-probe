@@ -75,6 +75,10 @@ typedef struct session_stat_struct {
 
 	flow_stat_data_t volumes;
 
+	// Last-seen ethertype of an UNKNOWN protocol to append ".high.low" to its path,
+	//  e.g., profinet 0x8892 becomes 99.0.136.146
+	uint16_t last_unknown_ethertype;
+
 //we don't need these parameters in simple version for MMT-BOX
 #ifndef SIMPLE_REPORT
 	flow_stat_data_t payload;
@@ -161,6 +165,12 @@ void session_report_callback_on_ending_session(const mmt_session_t * dpi_session
  * @param context
  */
 void session_report_do_report(const mmt_session_t * dpi_session, session_stat_t * session_stat, const dpi_context_t *context);
+
+/**
+ * Emit one report (format id 100) for a packet having no session as it has no IP/IPv6,
+ *  e.g., ETH.PTP (ARP is reported by non-session reports)
+ */
+void session_report_emit_uncovered_eth_report(const ipacket_t * ipacket, dpi_context_t *context);
 
 /*This function takes IPv6 address and finds whether this address belongs to a local network.
  *It returns 1 if the address belongs to a IPv6 local network

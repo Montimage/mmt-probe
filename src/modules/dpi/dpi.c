@@ -124,6 +124,8 @@ static int _packet_handler(const ipacket_t * ipacket, void * user_args) {
 	IF_ENABLE_STAT_REPORT(
 		event_based_report_callback_on_receiving_packet( ipacket, context->event_reports );
 		query_based_report_callback_on_receiving_packet( ipacket, context->query_reports );
+		if( context->probe_config->reports.session->is_enable )
+			session_report_emit_uncovered_eth_report( ipacket, context );
 	)
 	return 0;
 }

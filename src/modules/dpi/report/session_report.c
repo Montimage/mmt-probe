@@ -56,11 +56,180 @@ static inline void _write_behaviour_report( file_output_t *output,
 
 #define _div( a, b ) (b==0? 0 : a/b)
 
+static inline bool _is_link_proto( int proto_id ){
+	return proto_id == PROTO_ETHERNET || proto_id == PROTO_8021Q || proto_id == PROTO_8021AD;
+}
+
+// Length of a hierarchy without its stale tail: mmt-dpi may point
+// ipacket->proto_hierarchy to the session hierarchy which keeps the tail of a
+// previous longer packet, e.g., "...99.508.0" for a PTP packet.
+// UNKNOWN cannot follow ARP, PTP or UNKNOWN.
+static inline int _get_effective_len( const proto_hierarchy_t *hier ){
+	int len = hier->len;
+	while( len >= 3 && hier->proto_path[len - 1] == PROTO_UNKNOWN
+			&& (hier->proto_path[len - 2] == PROTO_ARP || hier->proto_path[len - 2] == PROTO_PTP
+					|| hier->proto_path[len - 2] == PROTO_UNKNOWN) )
+		len --;
+	return len;
+}
+
+// Ethertype of the UNKNOWN protocol at index (after ETH or VLAN), or 0
+static inline uint16_t _get_unknown_ethertype( const ipacket_t *ipacket, int index ){
+	if( index < 1 || ipacket->proto_hierarchy->proto_path[index] != PROTO_UNKNOWN )
+		return 0;
+	int parent_id = ipacket->proto_hierarchy->proto_path[index - 1];
+	if( parent_id == PROTO_ETHERNET ){
+		uint16_t *ethertype = (uint16_t *) get_attribute_extracted_data_at_index( ipacket, PROTO_ETHERNET, ETH_PROTOCOL, index - 1 );
+		return ethertype ? *ethertype : 0;
+	}
+	if( parent_id == PROTO_8021Q || parent_id == PROTO_8021AD ){
+		//VLAN header of mmt-dpi: TCI(2) + ethertype(2) (see proto_8021q.c)
+		int offset = get_packet_offset_at_index( ipacket, index - 1 );
+		if( offset >= 0 && offset + 4 <= (int) ipacket->p_hdr->caplen )
+			return (ipacket->data[offset + 2] << 8) | ipacket->data[offset + 3];
+	}
+	return 0;
+}
+
+// Append ".high.low" of an ethertype to a path ending by UNKNOWN after a link layer,
+//  e.g., 99.0.136.146 for profinet (0x8892)
+static inline void _append_ethertype( char *path, size_t size, const proto_hierarchy_t *hier, int len, uint16_t ethertype ){
+	size_t path_len = strlen( path );
+	if( ethertype == 0 || path_len == 0 || path_len + 9 > size || len < 2
+			|| hier->proto_path[len - 1] != PROTO_UNKNOWN || ! _is_link_proto( hier->proto_path[len - 2] ))
+		return;
+	snprintf( &path[path_len], size - path_len, ".%d.%d", ethertype >> 8, ethertype & 0xFF );
+}
+
+// Length of the path of a session (its protocol is at session_index) without the sessions nested in it:
+//  the path stops before the first IP or IPv6 after the session protocol and its link layers,
+//  e.g., 99.178.376.141 for ETH.IP.UDP.GTP.ETH.IP.TCP, 99.178.137 for ETH.IP.GRE.IP.UDP
+//  but 99.178.376.141.99.xx for ETH.IP.UDP.GTP.ETH.PTP as PTP has no session
+static inline int _get_session_path_len( const proto_hierarchy_t *hier, uint32_t session_index ){
+	for( int i = session_index + 1; i < hier->len; i++ )
+		if( hier->proto_path[i] == PROTO_IP || hier->proto_path[i] == PROTO_IPV6 ){
+			while( i > session_index + 1 && _is_link_proto( hier->proto_path[i - 1] ))
+				i --;
+			return i;
+		}
+	return hier->len;
+}
+
+// Protocol paths of a session in both directions and its protocol id
+static inline void _get_session_paths( const mmt_session_t *dpi_session, const session_stat_t *session_stat,
+		int *proto_id, char *path_ul, char *path_dl, size_t size ){
+	const proto_hierarchy_t *hier    = get_session_protocol_hierarchy( dpi_session );
+	const proto_hierarchy_t *hier_ul = get_session_proto_path_direction( dpi_session, 1 );
+	const proto_hierarchy_t *hier_dl = get_session_proto_path_direction( dpi_session, 0 );
+	size_t len = (hier_ul->len < hier_dl->len)? hier_ul->len : hier_dl->len;
+
+	//the 2 directions must not contradict each other, as they may be stale
+	if( len == 0 || memcmp( hier_ul->proto_path, hier_dl->proto_path, len * sizeof( int )) != 0 )
+		hier_ul = hier_dl = hier;
+
+	//a session carrying nested sessions (tunnel) describes only the packets ending in it:
+	// its paths stop before the nested sessions which report their own packets
+	uint32_t session_index = get_session_protocol_index( dpi_session );
+	int path_len = _get_session_path_len( hier, session_index );
+	if( path_len < hier->len ){
+		proto_hierarchy_t ul = *hier_ul, dl = *hier_dl;
+		ul.len = _get_session_path_len( hier_ul, session_index );
+		dl.len = _get_session_path_len( hier_dl, session_index );
+		*proto_id = hier->proto_path[ path_len - 1 ];
+		dpi_proto_hierarchy_ids_to_str( &ul, path_ul, size );
+		dpi_proto_hierarchy_ids_to_str( &dl, path_dl, size );
+		return;
+	}
+
+	dpi_proto_hierarchy_ids_to_str( hier_ul, path_ul, size );
+	dpi_proto_hierarchy_ids_to_str( hier_dl, path_dl, size );
+	_append_ethertype( path_ul, size, hier, hier->len, session_stat->last_unknown_ethertype );
+	_append_ethertype( path_dl, size, hier, hier->len, session_stat->last_unknown_ethertype );
+}
+
+// Index of the Ethernet of a packet that has no IP/IPv6, thus no session, or -1,
+//  e.g., ETH.PTP, ETH.VLAN.UNKNOWN.
+// ARP is reported by non-session reports.
+// A non-IP frame inside a tunnel, e.g., ETH.IP.UDP.GTP.ETH.PTP, is counted by the tunnel session.
+static inline int _get_uncovered_eth_index( const ipacket_t *ipacket ){
+	const proto_hierarchy_t *hier = ipacket->proto_hierarchy;
+	int i, len = _get_effective_len( hier );
+	if( len < 2 || hier->proto_path[len - 1] == PROTO_ARP )
+		return -1;
+	for( i = 0; i < len; i++ )
+		if( hier->proto_path[i] == PROTO_IP || hier->proto_path[i] == PROTO_IPV6 )
+			return -1;
+	for( i = 0; i < len; i++ )
+		if( hier->proto_path[i] == PROTO_ETHERNET )
+			return i;
+	return -1;
+}
+
+void session_report_emit_uncovered_eth_report( const ipacket_t * ipacket, dpi_context_t *context ){
+	int eth_index = _get_uncovered_eth_index( ipacket );
+	if( eth_index < 0 )
+		return;
+
+	proto_hierarchy_t hier = *ipacket->proto_hierarchy;
+	hier.len = _get_effective_len( &hier );
+	int proto_id = hier.proto_path[ hier.len - 1 ];
+	char path[128];
+	dpi_proto_hierarchy_ids_to_str( &hier, path, sizeof( path ));
+	_append_ethertype( path, sizeof( path ), &hier, hier.len, _get_unknown_ethertype( ipacket, hier.len - 1 ));
+
+	uint8_t zero_mac[6] = {0};
+	uint8_t *mac_src = (uint8_t *) get_attribute_extracted_data_at_index( ipacket, PROTO_ETHERNET, ETH_SRC, eth_index );
+	uint8_t *mac_dst = (uint8_t *) get_attribute_extracted_data_at_index( ipacket, PROTO_ETHERNET, ETH_DST, eth_index );
+
+	uint64_t volume = ipacket->p_hdr->len;
+	//no session => no direction
+	const bool is_upload = true;
+	uint64_t ul_volume = volume, dl_volume = 0;
+
+	// +1: this packet will be reported in session reports by the next call of _do_stat_reports
+	//  which increases stat_periods_index before reporting
+	size_t period_index = context->stat_periods_index + 1;
+
+	char message[ MAX_LENGTH_REPORT_MESSAGE + 1 ];
+	int valid = 0;
+#ifdef SIMPLE_REPORT
+	STRING_BUILDER_WITH_SEPARATOR( valid, message, MAX_LENGTH_REPORT_MESSAGE, ",",
+		__INT( period_index ), __INT( proto_id ), __STR( path ),
+		__INT( ul_volume ), __INT( dl_volume ),
+		__STR( "" ), __STR( "" ),
+		__MAC( mac_src ? mac_src : zero_mac ), __MAC( mac_dst ? mac_dst : zero_mac ),
+		__INT( 0 ), __INT( 0 )
+	);
+#else
+	STRING_BUILDER_WITH_SEPARATOR( valid, message, MAX_LENGTH_REPORT_MESSAGE, ",",
+		__INT( period_index ), __INT( proto_id ), __STR( path ), __STR( path ),
+		__INT( get_active_session_count( context->dpi_handler )),
+		__INT( volume ), __INT( 0 ), __INT( 1 ),               //total: volume, payload, packets
+		__INT( ul_volume ), __INT( 0 ), __INT( is_upload ),    //upload
+		__INT( dl_volume ), __INT( 0 ), __INT( !is_upload ),   //download
+		__TIME( &ipacket->p_hdr->ts ),
+		__STR( "" ), __STR( "" ),
+		__MAC( mac_src ? mac_src : zero_mac ), __MAC( mac_dst ? mac_dst : zero_mac ),
+		__INT( 0 ), //session id
+		__INT( 0 ), __INT( 0 ),
+		__INT( context->worker_index ),
+		__ARR( "0,0,0,0,0,0,0,0,0,0,0" ),
+		__INT( 0 ),
+		__INT( get_application_class_by_protocol_id( proto_id )),
+		__INT( 0 )
+	);
+#endif
+	output_write_report( context->output, context->probe_config->reports.session->output_channels,
+			SESSION_REPORT_TYPE, &ipacket->p_hdr->ts, message );
+}
+
 #ifndef SIMPLE_REPORT
 //This callback is called by DPI periodically
 static inline void _print_ip_session_report (const mmt_session_t * dpi_session, session_stat_t * session_stat, const dpi_context_t *context){
-	uint64_t ul_packets = get_session_total_ul_packet_count(dpi_session);
-	uint64_t dl_packets = get_session_total_dl_packet_count(dpi_session);
+	//own statistics of the session: a packet is counted only in its innermost session,
+	// e.g., not in the GTP tunnel carrying it (issue #10, needs mmt-dpi >= 1.10.1)
+	uint64_t ul_packets = get_session_ul_packet_count(dpi_session);
+	uint64_t dl_packets = get_session_dl_packet_count(dpi_session);
 	uint64_t total_packets = ul_packets + dl_packets;
 
 	// check the condition if in the last interval there was a protocol activity or not
@@ -68,12 +237,12 @@ static inline void _print_ip_session_report (const mmt_session_t * dpi_session, 
 	if( total_packets == (session_stat->packets.upload + session_stat->packets.download) )
 		return;
 
-	uint64_t ul_volumes = get_session_total_ul_byte_count(dpi_session);
-	uint64_t dl_volumes = get_session_total_dl_byte_count(dpi_session);
+	uint64_t ul_volumes = get_session_ul_byte_count(dpi_session);
+	uint64_t dl_volumes = get_session_dl_byte_count(dpi_session);
 	uint64_t total_volumes = ul_volumes + dl_volumes;
 
-	uint64_t ul_payload = get_session_total_ul_data_byte_count(dpi_session);
-	uint64_t dl_payload = get_session_total_dl_data_byte_count(dpi_session);
+	uint64_t ul_payload = get_session_ul_data_byte_count(dpi_session);
+	uint64_t dl_payload = get_session_dl_data_byte_count(dpi_session);
 	uint64_t total_payload = ul_payload + dl_payload;
 
 	const proto_hierarchy_t * proto_hierarchy = get_session_protocol_hierarchy(dpi_session);
@@ -82,13 +251,7 @@ static inline void _print_ip_session_report (const mmt_session_t * dpi_session, 
 
 	char path_ul[128], path_dl[128];
 
-	dpi_proto_hierarchy_ids_to_str(
-			get_session_proto_path_direction( dpi_session, 1 ),
-			path_ul, sizeof( path_ul) );
-
-	dpi_proto_hierarchy_ids_to_str(
-			get_session_proto_path_direction( dpi_session, 0 ),
-			path_dl, sizeof( path_dl ));
+	_get_session_paths( dpi_session, session_stat, &proto_id, path_ul, path_dl, sizeof( path_ul ));
 
 	struct timeval timestamp = get_session_last_activity_time( dpi_session );
 	uint64_t total_active_sessions = get_active_session_count( context->dpi_handler );
@@ -261,8 +424,8 @@ static inline void _print_ip_session_report (const mmt_session_t * dpi_session, 
 //This callback is called by DPI periodically
 static inline void _print_ip_session_report (const mmt_session_t * dpi_session, session_stat_t * session, const dpi_context_t *context){
 
-	uint64_t ul_volumes = get_session_total_ul_byte_count(dpi_session);
-	uint64_t dl_volumes = get_session_total_dl_byte_count(dpi_session);
+	uint64_t ul_volumes = get_session_ul_byte_count(dpi_session);
+	uint64_t dl_volumes = get_session_dl_byte_count(dpi_session);
 
 	if( unlikely( ul_volumes + dl_volumes == 0 ))
 		return;
@@ -279,6 +442,7 @@ static inline void _print_ip_session_report (const mmt_session_t * dpi_session, 
 	dpi_proto_hierarchy_ids_to_str(
 			proto_hierarchy,
 			app_path, sizeof( app_path) );
+	_append_ethertype( app_path, sizeof( app_path ), proto_hierarchy, proto_hierarchy->len, session->last_unknown_ethertype );
 
 	char message[ MAX_LENGTH_REPORT_MESSAGE + 1 ];
 	int valid = 0;
@@ -355,8 +519,12 @@ session_stat_t *session_report_callback_on_starting_session ( const ipacket_t * 
 	const bool is_session_over_ipv4 = (proto_session_id == PROTO_IP);
 
 
-	uint8_t *src = (uint8_t *) get_attribute_extracted_data(ipacket, PROTO_ETHERNET, ETH_SRC);
-	uint8_t *dst = (uint8_t *) get_attribute_extracted_data(ipacket, PROTO_ETHERNET, ETH_DST);
+	//the nearest Ethernet before the session, e.g., the inner one of ETH.IP.UDP.GTP.ETH.IP
+	int eth_index = proto_session_index;
+	while( eth_index > 0 && get_protocol_id_at_index(ipacket, eth_index) != PROTO_ETHERNET )
+		eth_index --;
+	uint8_t *src = (uint8_t *) get_attribute_extracted_data_at_index(ipacket, PROTO_ETHERNET, ETH_SRC, eth_index);
+	uint8_t *dst = (uint8_t *) get_attribute_extracted_data_at_index(ipacket, PROTO_ETHERNET, ETH_DST, eth_index);
 
 	if (likely( src ))
 		assign_6bytes( session_stat->mac_src, src );
@@ -468,7 +636,18 @@ static inline int32_t _get_protocol_index_after_session( uint32_t proto_id, cons
 	return -1;
 }
 
+//remember ethertype of UNKNOWN protocol to append to the protocol path
+static inline void _update_unknown_ethertype( const ipacket_t * ipacket, session_stat_t * session_stat ){
+	int len = _get_effective_len( ipacket->proto_hierarchy );
+	uint16_t ethertype = _get_unknown_ethertype( ipacket, len - 1 );
+	if( ethertype )
+		session_stat->last_unknown_ethertype = ethertype;
+}
+
 int session_report_callback_on_receiving_packet(const ipacket_t * ipacket, session_stat_t * session_stat, dpi_context_t *context ){
+	if( unlikely( session_stat == NULL ))
+		return 0;
+	_update_unknown_ethertype( ipacket, session_stat );
 
 #ifndef SIMPLE_REPORT
 
@@ -574,6 +753,8 @@ static inline void
 	ret &= register_extraction_attribute(mmt_handler, PROTO_TCP, TCP_DEST_PORT);
 	ret &= register_extraction_attribute(mmt_handler, PROTO_UDP, UDP_SRC_PORT);
 	ret &= register_extraction_attribute(mmt_handler, PROTO_UDP, UDP_DEST_PORT);
+	//ethertype of UNKNOWN protocols
+	ret &= register_extraction_attribute(mmt_handler, PROTO_ETHERNET, ETH_PROTOCOL);
 
 	ret &= register_extraction_attribute(mmt_handler, PROTO_ETHERNET, ETH_DST);
 	ret &= register_extraction_attribute(mmt_handler, PROTO_ETHERNET, ETH_SRC);
